@@ -19,7 +19,7 @@
 HAL_StatusTypeDef motor_init(void);
 
 /* Regulacja prędkości w zamkniętej pętli. dir: 'F', 'B' lub 'S'. */
-void motor_set_target(char dir, uint32_t speed_rpm);
+void motor_set_target(char dir, float speed_rpm);   /* RPM, obcinane do 0..MOTOR_MAX_RPM */
 
 /* Test bez regulatora: stały duty 0..MOTOR_DUTY_MAX na oba silniki. */
 void motor_set_open_loop(char dir, uint32_t duty);

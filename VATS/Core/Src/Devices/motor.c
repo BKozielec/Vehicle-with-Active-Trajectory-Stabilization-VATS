@@ -123,11 +123,12 @@ HAL_StatusTypeDef motor_init(void)
     return HAL_OK;
 }
 
-void motor_set_target(char dir, uint32_t speed_rpm)
+void motor_set_target(char dir, float speed_rpm)
 {
     if (!is_valid_dir(dir)) return;
 
-    float rpm = (float)speed_rpm;
+    float rpm = speed_rpm;
+    if (!(rpm > 0.0f)) rpm = 0.0f;              /* też NaN */
     if (rpm > MOTOR_MAX_RPM) rpm = MOTOR_MAX_RPM;
 
     if (mode != MOTOR_MODE_CLOSED_LOOP) {

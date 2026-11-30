@@ -10,7 +10,8 @@
  *
  * Komendy:
  *   DIR:F | DIR:B | DIR:S   kierunek jazdy
- *   S:<rpm>                 zadana prędkość [RPM], regulacja w pętli zamkniętej
+ *   S:<0..300>              zadana prędkość, 300 = MOTOR_MAX_RPM (SPEED_CMD_FULL_SCALE),
+ *                           regulacja w pętli zamkniętej
  *   PWM:<0..1000>           test: stały duty bez regulatora (do S: wraca regulacja)
  *   SERVO:<0..180>          kąt skrętu, 90 = prosto
  *   ESTOP                   natychmiastowe zatrzymanie (DIR:S, S:0)

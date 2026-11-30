@@ -156,7 +156,10 @@ int main(void)
         }
         else
         {
-          motor_set_target(cmd.dir, cmd.speed_rpm);
+          uint32_t s = cmd.speed_rpm;
+          if (s > SPEED_CMD_FULL_SCALE) s = SPEED_CMD_FULL_SCALE;
+          motor_set_target(cmd.dir,
+                           (float)s * MOTOR_MAX_RPM / (float)SPEED_CMD_FULL_SCALE);
         }
         /* Błąd możliwy tylko przy niezainicjalizowanym serwie (wtedy Error_Handler wyżej). */
         (void)servo_set_angle(cmd.servo_angle);

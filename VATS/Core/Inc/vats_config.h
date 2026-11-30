@@ -21,31 +21,36 @@ typedef enum {
 /* ---------------- Enkodery ----------------
  * Liczniki w trybie TIM_ENCODERMODE_TI1 (zliczanie zboczy jednego kanału, x2).
  * ENCODER_CPR = impulsy licznika na 1 obrót koła (wału za przekładnią 50:1).
- * NIEZWERYFIKOWANE: wartość przeniesiona ze starego kodu. Pomiar: obróć koło
- * ręcznie 10 razy i podziel "enc_l"/"enc_r" z telemetrii przez 10.
+ * ZMIERZONE 2026-11-30: 10 obrotów ręką -> L 7187, R 7136 => ~716.
  */
-#define ENCODER_CPR              2000.0f
-#define ENCODER_L_INVERT         0      /* 1 = odwróć znak lewego enkodera */
+#define ENCODER_CPR              716.0f
+#define ENCODER_L_INVERT         1      /* 1 = odwróć znak lewego enkodera */
 #define ENCODER_R_INVERT         0      /* 1 = odwróć znak prawego enkodera */
 
 /* ---------------- Silniki ----------------
- * MOTOR_MAX_RPM: prędkość przy pełnym PWM, w skali ENCODER_CPR.
- * NIEZWERYFIKOWANE: wartość przeniesiona ze starego kodu (104 przy CPR 2000).
- * Po zmierzeniu CPR zmierz też to (komenda PWM:1000, koła w powietrzu).
+ * MOTOR_MAX_RPM: maksymalna zadawana prędkość koła [RPM].
+ * ZMIERZONE 2026-11-30 (PWM:1000, koła w powietrzu, 2S naładowane):
+ * L ~386, R ~378 RPM. Przyjęte 340 – zapas na obciążenie i spadek napięcia,
+ * żeby regulator zawsze mógł dogonić zadaną prędkość.
  */
-#define MOTOR_MAX_RPM            104.0f
+#define MOTOR_MAX_RPM            340.0f
 #define MOTOR_DUTY_MAX           1000U  /* TIM1 ARR = 999 -> CCR 1000 = 100% */
 #define MOTOR_DUTY_MIN           100U   /* offset strefy martwej (feedforward) */
-#define MOTOR_DIR_CHANGE_RPM     5.0f   /* zmiana kierunku dopiero poniżej tej prędkości */
-#define MOTOR_L_INVERT           0      /* 1 = lewy silnik kręci się odwrotnie do DIR */
+#define MOTOR_DIR_CHANGE_RPM     12.0f  /* zmiana kierunku dopiero poniżej tej prędkości */
+/* Komenda S:<n> to prędkość w skali 0..SPEED_CMD_FULL_SCALE (ESP wysyła
+ * map(procent, 0, 100, 0, 300)). STM przelicza ją liniowo na 0..MOTOR_MAX_RPM,
+ * więc 100% w aplikacji = pełna prędkość, a nie nasycenie już przy ~35%. */
+#define SPEED_CMD_FULL_SCALE     300U
+#define MOTOR_L_INVERT           1      /* 1 = lewy silnik kręci się odwrotnie do DIR */
 #define MOTOR_R_INVERT           0      /* 1 = prawy silnik kręci się odwrotnie do DIR */
 
 /* ---------------- Regulator prędkości (PI) ----------------
  * Jednostki: wejście RPM, wyjście jednostki duty 0..MOTOR_DUTY_MAX.
- * Wartości startowe przeliczone ze starego kodu, do strojenia.
+ * Przeskalowane x(716/2000) po zmianie CPR – to samo zachowanie co przy
+ * teście z CPR 2000 (wtedy KP 11.5, KI 40). Do strojenia.
  */
-#define SPEED_KP                 11.5f  /* duty / RPM */
-#define SPEED_KI                 40.0f  /* duty / (RPM * s) */
+#define SPEED_KP                 4.1f   /* duty / RPM */
+#define SPEED_KI                 14.3f  /* duty / (RPM * s) */
 #define SPEED_KD                 0.0f   /* duty * s / RPM, D liczone z pomiaru */
 
 /* ---------------- Serwo SG90 ----------------
