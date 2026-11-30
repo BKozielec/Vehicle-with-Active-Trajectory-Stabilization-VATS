@@ -1,1 +1,4 @@
 build/
+Telemetry/VATS_ESP32_Bridge/
+.venv/
+__pycache__/
