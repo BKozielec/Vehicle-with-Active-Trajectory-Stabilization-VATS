@@ -22,8 +22,36 @@ import pyqtgraph as pg
 
 UDP_IP = "0.0.0.0"
 UDP_PORT_RX = 5005
-VEHICLE_IP = "192.168.1.109"
+VEHICLE_IP = "192.168.0.236"
 VEHICLE_PORT_TX = 5006
+
+# ---------------- Model jazdy (sterowanie jak w grze) ----------------
+# Prędkość wysyłana jako % pełnej prędkości pojazdu (ESP -> S:0..300 -> STM32 skaluje).
+TX_PERIOD_MS = 50
+DT = TX_PERIOD_MS / 1000.0
+
+GEARS = {1: 30.0, 2: 55.0, 3: 100.0}   # max prędkość na biegu [% pełnej]
+DEFAULT_GEAR = 1
+REVERSE_FACTOR = 0.6                   # wsteczny: ułamek max prędkości biegu
+START_PCT = 8.0                        # minimalny "gaz" przy ruszaniu (pokonanie oporów)
+ACCEL_PCT_PER_S = 45.0                 # przyspieszanie (W / S)
+COAST_DECEL_PCT_PER_S = 70.0           # zwalnianie po puszczeniu gazu
+BRAKE_PCT_PER_S = 160.0                # hamowanie przeciwnym klawiszem
+
+# Skręt. Limity muszą mieścić się w SERVO_ANGLE_MIN/MAX w STM32.
+STEER_CENTER = 90
+STEER_MIN = 45
+STEER_MAX = 135
+STEER_RATE_DEG_PER_S = 250.0           # skręcanie przy trzymaniu A/D
+STEER_RETURN_DEG_PER_S = 300.0         # powrót do środka po puszczeniu (auto-centrowanie)
+STEER_SPEED_REDUCTION = 0.35           # przy pełnej prędkości max skręt mniejszy o 35%
+
+
+def approach(value, target, step):
+    """Przesuwa value w stronę target o co najwyżej step."""
+    if value < target:
+        return min(target, value + step)
+    return max(target, value - step)
 
 STYLE_KEY_RELEASED = """
     QLabel {
@@ -111,7 +139,10 @@ class TelemetryApp(QMainWindow):
             print(f"Ostrzeżenie gniazda UDP: {e}")
 
         self.manual_speed = 0
-        self.manual_angle = 90
+        self.throttle = 0.0
+        self.gear = DEFAULT_GEAR
+        self.auto_center = True
+        self.manual_angle = float(STEER_CENTER)
         self.pressed_keys = set()
         self.sim_tick = 0
         self.last_rx_timestamp = 0
@@ -131,7 +162,7 @@ class TelemetryApp(QMainWindow):
 
         self.tx_timer = QTimer()
         self.tx_timer.timeout.connect(self.send_manual_commands)
-        self.tx_timer.start(50)  # 20 Hz
+        self.tx_timer.start(TX_PERIOD_MS)  # 20 Hz
 
         self.conn_watchdog_timer = QTimer()
         self.conn_watchdog_timer.timeout.connect(self.update_connection_status_ui)
@@ -190,7 +221,7 @@ class TelemetryApp(QMainWindow):
         grid_layout = QGridLayout()
         grid_layout.setSpacing(10)
 
-        for key_char in ["W", "A", "S", "D"]:
+        for key_char in ["W", "A", "S", "D", "X"]:
             lbl = QLabel(key_char)
             lbl.setFixedSize(70, 70)
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -201,6 +232,14 @@ class TelemetryApp(QMainWindow):
         grid_layout.addWidget(self.key_labels["A"], 1, 0, Qt.AlignmentFlag.AlignCenter)
         grid_layout.addWidget(self.key_labels["S"], 1, 1, Qt.AlignmentFlag.AlignCenter)
         grid_layout.addWidget(self.key_labels["D"], 1, 2, Qt.AlignmentFlag.AlignCenter)
+        grid_layout.addWidget(self.key_labels["X"], 2, 1, Qt.AlignmentFlag.AlignCenter)
+
+        hint = QLabel(
+            "W/S – gaz / hamulec / wsteczny   A/D – skręt   X – prosto\n"
+            "Spacja – hamulec ręczny   1/2/3 – bieg   C – auto-centrowanie skrętu"
+        )
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        grid_layout.addWidget(hint, 3, 0, 1, 3)
 
         keys_card_layout.addStretch()
         keys_card_layout.addLayout(grid_layout)
@@ -311,13 +350,28 @@ class TelemetryApp(QMainWindow):
 
     def on_mode_changed(self, index):
         self.stacked_widget.setCurrentIndex(index)
-        cmd = {"mode": index, "speed": 0, "angle": 90, "estop": 0}
+        self.manual_angle = float(STEER_CENTER)
+        self.throttle = 0.0
+        self.manual_speed = 0
+        self.update_angle_label()
+        cmd = {"mode": index, "speed": 0, "angle": STEER_CENTER, "estop": 0}
         self.send_udp_json(cmd)
         self.setFocus()
 
     def keyPressEvent(self, event):
         if not event.isAutoRepeat():
             self.pressed_keys.add(event.key())
+            if self.mode_select.currentIndex() == 0:
+                key = event.key()
+                if key == Qt.Key.Key_X:
+                    self.manual_angle = float(STEER_CENTER)
+                    self.update_angle_label()
+                elif key == Qt.Key.Key_C:
+                    self.auto_center = not self.auto_center
+                    self.update_angle_label()
+                elif key in (Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3):
+                    self.gear = {Qt.Key.Key_1: 1, Qt.Key.Key_2: 2, Qt.Key.Key_3: 3}[key]
+                    self.update_speed_label()
             self.update_manual_state()
 
     def keyReleaseEvent(self, event):
@@ -331,6 +385,7 @@ class TelemetryApp(QMainWindow):
             Qt.Key.Key_A: "A",
             Qt.Key.Key_S: "S",
             Qt.Key.Key_D: "D",
+            Qt.Key.Key_X: "X",
         }
 
         for qt_key, char in key_mapping.items():
@@ -339,35 +394,86 @@ class TelemetryApp(QMainWindow):
             else:
                 self.key_labels[char].setStyleSheet(STYLE_KEY_RELEASED)
 
-        if self.mode_select.currentIndex() != 0:
-            return
+    def update_speed_label(self):
+        self.val_speed.setText(
+            f"{self.manual_speed:+d} %   (bieg {self.gear}, max {GEARS[self.gear]:.0f}%)"
+        )
 
-        if Qt.Key.Key_W in self.pressed_keys:
-            self.manual_speed = 70
-        elif Qt.Key.Key_S in self.pressed_keys:
-            self.manual_speed = -70
+    def update_throttle(self):
+        """Wywoływane co TX_PERIOD_MS: płynne przyspieszanie, hamowanie i wsteczny."""
+        gas = Qt.Key.Key_W in self.pressed_keys
+        rev = Qt.Key.Key_S in self.pressed_keys
+        handbrake = Qt.Key.Key_Space in self.pressed_keys
+        gear_max = GEARS[self.gear]
+
+        if handbrake:
+            self.throttle = 0.0
+        elif gas and not rev:
+            if self.throttle < 0.0:
+                self.throttle = approach(self.throttle, 0.0, BRAKE_PCT_PER_S * DT)
+            else:
+                if self.throttle < START_PCT:
+                    self.throttle = START_PCT
+                rate = ACCEL_PCT_PER_S if self.throttle < gear_max else COAST_DECEL_PCT_PER_S
+                self.throttle = approach(self.throttle, gear_max, rate * DT)
+        elif rev and not gas:
+            rev_max = -gear_max * REVERSE_FACTOR
+            if self.throttle > 0.0:
+                self.throttle = approach(self.throttle, 0.0, BRAKE_PCT_PER_S * DT)
+            else:
+                if self.throttle > -START_PCT:
+                    self.throttle = -START_PCT
+                rate = ACCEL_PCT_PER_S if self.throttle > rev_max else COAST_DECEL_PCT_PER_S
+                self.throttle = approach(self.throttle, rev_max, rate * DT)
         else:
-            self.manual_speed = 0
+            self.throttle = approach(self.throttle, 0.0, COAST_DECEL_PCT_PER_S * DT)
+            if abs(self.throttle) < START_PCT:
+                self.throttle = 0.0
 
-        if Qt.Key.Key_A in self.pressed_keys:
-            self.manual_angle = 65
-            angle_str = "65° (W Lewo)"
-        elif Qt.Key.Key_D in self.pressed_keys:
-            self.manual_angle = 115
-            angle_str = "115° (W Prawo)"
+        self.manual_speed = int(round(self.throttle))
+        self.update_speed_label()
+
+    def update_angle_label(self):
+        angle = int(round(self.manual_angle))
+        if angle < STEER_CENTER:
+            angle_str = f"{angle}° (W Lewo)"
+        elif angle > STEER_CENTER:
+            angle_str = f"{angle}° (W Prawo)"
         else:
-            self.manual_angle = 90
-            angle_str = "90° (Prosto)"
+            angle_str = f"{angle}° (Prosto)"
+        mode = "auto-centrowanie" if self.auto_center else "kąt zostaje"
+        self.val_angle.setText(f"{angle_str}   [{mode}]")
 
-        self.val_speed.setText(f"{self.manual_speed} %")
-        self.val_angle.setText(angle_str)
+    def update_steering(self):
+        """Wywoływane co TX_PERIOD_MS. Trzymanie A/D szybko skręca; po puszczeniu
+        koła wracają do środka (auto-centrowanie) albo zostają (klawisz C).
+        Przy dużej prędkości maksymalny skręt jest mniejszy – stabilniejsza jazda."""
+        left = Qt.Key.Key_A in self.pressed_keys
+        right = Qt.Key.Key_D in self.pressed_keys
+
+        speed_factor = min(1.0, abs(self.throttle) / 100.0)
+        limit_scale = 1.0 - STEER_SPEED_REDUCTION * speed_factor
+        lo = STEER_CENTER - (STEER_CENTER - STEER_MIN) * limit_scale
+        hi = STEER_CENTER + (STEER_MAX - STEER_CENTER) * limit_scale
+
+        if left and not right:
+            self.manual_angle = approach(self.manual_angle, lo, STEER_RATE_DEG_PER_S * DT)
+        elif right and not left:
+            self.manual_angle = approach(self.manual_angle, hi, STEER_RATE_DEG_PER_S * DT)
+        elif self.auto_center:
+            self.manual_angle = approach(self.manual_angle, float(STEER_CENTER),
+                                         STEER_RETURN_DEG_PER_S * DT)
+        self.manual_angle = max(lo, min(hi, self.manual_angle))
+        self.update_angle_label()
 
     def send_manual_commands(self):
         if self.mode_select.currentIndex() == 0:
+            self.update_throttle()
+            self.update_steering()
             cmd = {
                 "mode": 0,
                 "speed": self.manual_speed,
-                "angle": self.manual_angle,
+                "angle": int(round(self.manual_angle)),
                 "estop": 0,
             }
             self.send_udp_json(cmd)
